@@ -65,7 +65,6 @@ const [authPassword, setAuthPassword] = useState('');
 const [authBusy, setAuthBusy] = useState(false);
 const [authError, setAuthError] = useState('');
   const [playlists, setPlaylists] = useState<Array<{ id: string; name: string; songIds: string[]; coverUri?: string | null }>>([]);
-const [playlistTrackDetails, setPlaylistTrackDetails] = useState<Record<string, Record<string, VibefyTrack>>>({});
 
 const [favoriteTracks, setFavoriteTracks] = useState<string[]>([]);
 const [remoteSearchResults, setRemoteSearchResults] = useState<VibefyTrack[]>([]);
@@ -200,9 +199,6 @@ useEffect(() => {
       const data = await apiRequest('/api/playlists');
       if (!mounted) return;
       let serverRows = data.playlists || [];
-      const storageKey = `@vibefy_playlist_extras_${authUser?.id ?? 'guest'}`;
-      let savedExtras: any = {};
-      try { savedExtras = JSON.parse((await AsyncStorage.getItem(storageKey)) || '{}'); } catch { savedExtras = {}; }
       let favoritesRow = serverRows.find((playlist: any) => playlist.name === 'Ulubione');
       if (!favoritesRow) {
         const created = await apiRequest('/api/playlists', {
@@ -212,24 +208,14 @@ useEffect(() => {
         favoritesRow = { id: created.id, name: 'Ulubione', tracks: [] };
         serverRows = [...serverRows, favoritesRow];
       }
-      const restoredDetails: Record<string, Record<string, VibefyTrack>> = { ...(savedExtras.trackDetails || {}) };
-      const remote = serverRows.map((playlist: any) => {
-        const playlistId = String(playlist.id);
-        const tracks = Array.isArray(playlist.tracks) ? playlist.tracks : [];
-        restoredDetails[playlistId] = { ...(restoredDetails[playlistId] || {}) };
-        tracks.forEach((track: any) => {
-          if (track && typeof track === 'object' && track.id) {
-            restoredDetails[playlistId][String(track.id)] = mapSearchTrack(track);
-          }
-        });
-        return {
-          id: playlistId,
-          name: playlist.name,
-          songIds: tracks.map((track: any) => typeof track === 'string' ? track : String(track?.id ?? '')).filter(Boolean),
-          coverUri: savedExtras.covers?.[playlistId] || null,
-        };
-      });
-      setPlaylistTrackDetails(restoredDetails);
+      const remote = serverRows.map((playlist: any) => ({
+        id: String(playlist.id),
+        name: playlist.name,
+        songIds: Array.isArray(playlist.tracks)
+          ? playlist.tracks.map((track: any) => typeof track === 'string' ? track : String(track?.id ?? '')).filter(Boolean)
+          : [],
+        coverUri: null,
+      }));
       setFavoritesPlaylistId(String(favoritesRow.id));
       // MariaDB jest źródłem prawdy dla playlisty Ulubione.
       // Przywracamy jej utwory do stanu serduszek po zalogowaniu.
@@ -253,58 +239,15 @@ useEffect(() => {
   return () => { mounted = false; };
 }, [authToken]);
 
-useEffect(() => {
-  if (!playlistsLoaded || !authUser) return;
-  const covers: Record<string, string | null> = {};
-  playlists.forEach(playlist => { if (playlist.coverUri) covers[playlist.id] = playlist.coverUri; });
-  AsyncStorage.setItem(`@vibefy_playlist_extras_${authUser.id}`, JSON.stringify({ covers, trackDetails: playlistTrackDetails }))
-    .catch(error => console.warn('Nie udało się zapisać okładek i opisów playlist:', error));
-}, [playlists, playlistTrackDetails, playlistsLoaded, authUser?.id]);
-
   const [playing, setPlaying] = useState<string | null>(null);
   const [currentSong, setCurrentSong] = useState<string | null>(null);
 const [currentSongLoaded, setCurrentSongLoaded] = useState(false);
 const [playerOpen, setPlayerOpen] = useState(false);
-const playerSlide = useRef(new Animated.Value(1)).current;
-const tabSlide = useRef(new Animated.Value(0)).current;
-const previousTabRef = useRef('Start');
 const [playbackPosition, setPlaybackPosition] = useState(0);
 const [shuffleEnabled, setShuffleEnabled] = useState(false);
 const [repeatMode, setRepeatMode] = useState<'off' | 'all' | 'one'>('off');
 const [progressWidth, setProgressWidth] = useState(0);
 const [playerSettingsLoaded, setPlayerSettingsLoaded] = useState(false);
-
-useEffect(() => {
-  if (!playerOpen) return;
-  playerSlide.setValue(1);
-  Animated.timing(playerSlide, { toValue: 0, duration: 340, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
-}, [playerOpen]);
-
-const closeFullPlayer = () => {
-  Animated.timing(playerSlide, { toValue: 1, duration: 280, easing: Easing.in(Easing.cubic), useNativeDriver: true }).start(({ finished }) => {
-    if (finished) setPlayerOpen(false);
-  });
-};
-
-useEffect(() => {
-  if (!playerOpen) return;
-  const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-    closeFullPlayer();
-    return true;
-  });
-  return () => subscription.remove();
-}, [playerOpen]);
-
-useEffect(() => {
-  if (previousTabRef.current === activeTab) return;
-  const order = ['Start', 'Szukaj', 'Biblioteka'];
-  const oldIndex = order.indexOf(previousTabRef.current);
-  const newIndex = order.indexOf(activeTab);
-  const direction = oldIndex >= 0 && newIndex >= 0 && newIndex > oldIndex ? -1 : 1;
-  previousTabRef.current = activeTab;
-  tabSlide.setValue(direction * 34);
-  Animated.timing(tabSlide, { toValue: 0, duration: 230, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
-}, [activeTab]);
 const [equalizerOpen, setEqualizerOpen] = useState(false);
 const [equalizer, setEqualizer] = useState({ bass: 50, mids: 50, treble: 50 });
 const [equalizerPreset, setEqualizerPreset] = useState('Własny');
@@ -315,6 +258,13 @@ const [appTheme, setAppTheme] = useState<'dark' | 'amoled' | 'midnight' | 'light
 const [accentColor, setAccentColor] = useState('#1ED760');
 const [settingsLoaded, setSettingsLoaded] = useState(false);
 const [favoritesLoaded, setFavoritesLoaded] = useState(false);
+const [statsData, setStatsData] = useState<any>(null);
+const [statsLoading, setStatsLoading] = useState(false);
+const [statsError, setStatsError] = useState('');
+const statsSessionRef = useRef('');
+const statsLastReportedRef = useRef(0);
+const statsQualifiedRef = useRef(false);
+
 
 const accentOptions = [
   { name: 'Zielony', value: '#1ED760' },
@@ -324,6 +274,18 @@ const accentOptions = [
   { name: 'Pomarańczowy', value: '#FF9F43' },
   { name: 'Turkusowy', value: '#20C9C3' },
 ];
+
+useEffect(() => {
+  let active = true;
+  if (activeTab !== 'Statystyki' || !authToken) return;
+  setStatsLoading(true);
+  setStatsError('');
+  apiRequest('/api/stats/overview')
+    .then(data => { if (active) setStatsData(data); })
+    .catch(error => { if (active) setStatsError(error instanceof Error ? error.message : 'Nie udało się pobrać statystyk.'); })
+    .finally(() => { if (active) setStatsLoading(false); });
+  return () => { active = false; };
+}, [activeTab, authToken]);
 
 const isLightTheme = appTheme === 'light';
 const backgroundColor = isLightTheme
@@ -650,6 +612,31 @@ useEffect(() => {
   }
   setPlaying(audioStatus.playing ? currentSong : null);
 
+  // Co 10 sekund zapisujemy faktyczny postęp odsłuchu na koncie użytkownika.
+  if (authToken && authUser && audioStatus.playing && currentTrack && currentTrack.id === currentSong) {
+    const currentSecond = Math.floor(audioStatus.currentTime);
+    const previousSecond = statsLastReportedRef.current;
+    const delta = currentSecond - previousSecond;
+    if (delta >= 10 && statsSessionRef.current) {
+      statsLastReportedRef.current = currentSecond;
+      const qualified = currentSecond >= 30 && !statsQualifiedRef.current;
+      if (qualified) statsQualifiedRef.current = true;
+      apiRequest('/api/stats/progress', {
+        method: 'POST',
+        body: JSON.stringify({
+          sessionId: statsSessionRef.current,
+          trackId: currentTrack.id,
+          title: currentTrack.title,
+          artist: currentTrack.artist,
+          thumb: currentTrack.thumb || '',
+          durationSeconds: currentTrack.durationSeconds || Math.floor(audioStatus.duration || 0),
+          listenedSeconds: delta,
+          qualified,
+        }),
+      }).catch(error => console.warn('Nie udało się zapisać statystyk odsłuchu:', error));
+    }
+  }
+
   if (!audioStatus.didJustFinish) finishHandledRef.current = false;
   if (audioStatus.didJustFinish && !finishHandledRef.current) {
     finishHandledRef.current = true;
@@ -670,6 +657,9 @@ useEffect(() => {
   audioStatus.isLoaded,
   audioStatus.playing,
   currentSong,
+  currentTrack,
+  authToken,
+  authUser?.id,
   repeatMode,
   playQueue,
   autoplayEnabled,
@@ -791,6 +781,9 @@ const playSong = async (songId: string, trackOverride?: VibefyTrack, fromAutopla
   setPlayerOpen(true);
   setPlaybackPosition(0);
   setActualDurationSeconds(track.durationSeconds || 0);
+  statsSessionRef.current = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  statsLastReportedRef.current = 0;
+  statsQualifiedRef.current = false;
   finishHandledRef.current = true;
   if (!fromAutoplay) autoplayHistoryRef.current = [songId];
 
@@ -816,11 +809,12 @@ const mapSearchTrack = (item: any): VibefyTrack => ({
   durationSeconds: Number(item.durationSeconds || item.duration || 0), thumb: item.thumb || '',
 });
 
-// Metadane utworów są przechowywane lokalnie razem z playlistą, ponieważ API zapisuje w niej identyfikatory YouTube.
-const getPlaylistTracks = (playlist: { id?: string; songIds: string[] }): VibefyTrack[] =>
+// Odtwarzanie playlisty: najpierw używamy metadanych już znanych aplikacji,
+// a dla zapisanych ID YouTube tworzymy bezpieczny wpis zastępczy.
+const getPlaylistTracks = (playlist: { songIds: string[] }): VibefyTrack[] =>
   playlist.songIds
     .filter(id => /^[A-Za-z0-9_-]{11}$/.test(id))
-    .map(id => playlistTrackDetails[playlist.id || '']?.[id] || findTrack(id) || ({
+    .map(id => findTrack(id) || ({
       id,
       title: `Utwór YouTube (${id})`,
       artist: 'Nieznany wykonawca',
@@ -830,7 +824,7 @@ const getPlaylistTracks = (playlist: { id?: string; songIds: string[] }): Vibefy
       thumb: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
     }));
 
-const playPlaylist = async (playlist: { id?: string; songIds: string[]; name: string }) => {
+const playPlaylist = async (playlist: { songIds: string[]; name: string }) => {
   const tracks = getPlaylistTracks(playlist);
   if (!tracks.length) {
     Alert.alert('Pusta playlista', 'Dodaj do niej utwory, zanim rozpoczniesz odtwarzanie.');
@@ -842,7 +836,7 @@ const playPlaylist = async (playlist: { id?: string; songIds: string[]; name: st
   await playSong(tracks[0].id, tracks[0]);
 };
 
-const enqueuePlaylist = (playlist: { id?: string; songIds: string[]; name: string }) => {
+const enqueuePlaylist = (playlist: { songIds: string[]; name: string }) => {
   const tracks = getPlaylistTracks(playlist);
   if (!tracks.length) {
     Alert.alert('Pusta playlista', 'Nie ma utworów, które można dodać do kolejki.');
@@ -928,10 +922,6 @@ const addTrackToPlaylist = async (track: VibefyTrack, playlistId: string) => {
   const nextIds = [...playlist.songIds, track.id];
   try {
     await apiRequest(`/api/playlists/${playlist.id}`, { method: 'PUT', body: JSON.stringify({ tracks: nextIds }) });
-    setPlaylistTrackDetails(previous => ({
-      ...previous,
-      [playlist.id]: { ...(previous[playlist.id] || {}), [track.id]: track },
-    }));
     setPlaylists(previous => previous.map(item => item.id === playlist.id ? { ...item, songIds: nextIds } : item));
     setShowPlaylistPicker(false);
     setActiveTrackMenu(null);
@@ -1098,7 +1088,7 @@ const visibleItems: VibefyTrack[] = [];
           <Text style={{ color: isLightTheme ? '#68717D' : '#777', textAlign: 'center', fontSize: 11, marginTop: 8 }}>{serverStatus}</Text>
         </ScrollView>
       ) : <>
-      <Animated.ScrollView showsVerticalScrollIndicator={false} style={{ transform: [{ translateX: tabSlide }] }}>
+      <ScrollView showsVerticalScrollIndicator={false}>
 
 {!playerOpen && ['Start', 'Szukaj', 'Biblioteka'].includes(activeTab) ? (
   <View style={[styles.header, isLightTheme && lightStyles.header]}>
@@ -1124,9 +1114,9 @@ const visibleItems: VibefyTrack[] = [];
 ) : null}
 
 {playerOpen && currentSongData ? (
-  <Animated.View style={[styles.playerScreen, isLightTheme && lightStyles.playerScreen, { transform: [{ translateY: playerSlide.interpolate({ inputRange: [0, 1], outputRange: [0, 760] }) }] }]}>
+  <View style={[styles.playerScreen, isLightTheme && lightStyles.playerScreen]}>
 
-    <Pressable onPress={closeFullPlayer}>
+    <Pressable onPress={() => setPlayerOpen(false)}>
       <Text style={[styles.playerBack, isLightTheme && lightStyles.playerBack]}>‹ Wróć</Text>
     </Pressable>
 
@@ -1350,7 +1340,7 @@ const visibleItems: VibefyTrack[] = [];
       Tryb demonstracyjny • korektor zapisuje ustawienia, ale nie przetwarza jeszcze dźwięku
     </Text>
 
-  </Animated.View>
+  </View>
 ) : activeTab === 'Profil' ? (
   <View style={[styles.profileScreen, isLightTheme && lightStyles.profileScreen]}>
 
@@ -1424,7 +1414,7 @@ const visibleItems: VibefyTrack[] = [];
         Twoja muzyka. Twój klimat. Odkrywaj nowe brzmienia
         i twórz playlisty dopasowane do siebie.
       </Text>
-      <Text style={[styles.profileVersion, isLightTheme && lightStyles.profileVersion]}>Vibefy • Wersja 1.1</Text>
+      <Text style={[styles.profileVersion, isLightTheme && lightStyles.profileVersion]}>Vibefy • Wersja 1.0</Text>
     </View>
 
   </View>
@@ -1489,6 +1479,100 @@ const visibleItems: VibefyTrack[] = [];
     >
       <Text style={[styles.appearanceResetText, isLightTheme && lightStyles.appearanceResetText]}>Przywróć domyślny wygląd</Text>
     </Pressable>
+  </View>
+) : activeTab === 'Statystyki' ? (
+  <View style={{ paddingHorizontal: 20, paddingTop: 24, paddingBottom: 28 }}>
+    <Text style={{ color: accentColor, fontSize: 12, fontWeight: '900', letterSpacing: 2 }}>VIBEFY WRAPPED</Text>
+    <Text style={{ color: isLightTheme ? '#17202A' : '#FFF', fontSize: 30, fontWeight: '900', marginTop: 6 }}>Twoje statystyki</Text>
+    <Text style={{ color: isLightTheme ? '#68717D' : '#AAA', marginTop: 6, marginBottom: 22 }}>Twoja muzyczna historia, zapisana na koncie.</Text>
+    {statsLoading ? <Text style={{ color: isLightTheme ? '#68717D' : '#AAA' }}>Ładowanie statystyk…</Text> : statsError ? (
+      <View style={{ backgroundColor: isLightTheme ? '#FFF' : '#202020', padding: 18, borderRadius: 16 }}>
+        <Text style={{ color: '#E05252', fontWeight: '700' }}>{statsError}</Text>
+        <Pressable onPress={() => setActiveTab('Start')} style={{ marginTop: 12 }}><Text style={{ color: accentColor }}>Wróć</Text></Pressable>
+      </View>
+    ) : statsData ? <>
+      <View style={{ flexDirection: 'row', gap: 10, marginBottom: 12 }}>
+        <View style={{ flex: 1, backgroundColor: isLightTheme ? '#FFF' : '#202020', borderRadius: 16, padding: 16 }}>
+          <Text style={{ color: isLightTheme ? '#68717D' : '#AAA', fontSize: 12 }}>Czas słuchania</Text>
+          <Text style={{ color: accentColor, fontSize: 25, fontWeight: '900', marginTop: 5 }}>{Math.floor((statsData.totals?.listenedSeconds || 0) / 3600)} h</Text>
+          <Text style={{ color: isLightTheme ? '#68717D' : '#888', fontSize: 11 }}>{Math.floor(((statsData.totals?.listenedSeconds || 0) % 3600) / 60)} min łącznie</Text>
+        </View>
+        <View style={{ flex: 1, backgroundColor: isLightTheme ? '#FFF' : '#202020', borderRadius: 16, padding: 16 }}>
+          <Text style={{ color: isLightTheme ? '#68717D' : '#AAA', fontSize: 12 }}>Odtworzenia</Text>
+          <Text style={{ color: accentColor, fontSize: 25, fontWeight: '900', marginTop: 5 }}>{statsData.totals?.qualifiedPlays || 0}</Text>
+          <Text style={{ color: isLightTheme ? '#68717D' : '#888', fontSize: 11 }}>utworów przesłuchanych 30+ s</Text>
+        </View>
+      </View>
+      <View style={{ backgroundColor: isLightTheme ? '#FFF' : '#202020', borderRadius: 16, padding: 18, marginBottom: 12 }}>
+        <Text style={{ color: isLightTheme ? '#17202A' : '#FFF', fontSize: 18, fontWeight: '900', marginBottom: 4 }}>Twój muzyczny rytm</Text>
+        <Text style={{ color: isLightTheme ? '#68717D' : '#AAA', fontSize: 12, marginBottom: 16 }}>Aktywność w {new Date().getFullYear()} roku</Text>
+        {(() => {
+          const months = statsData.monthlyActivity || [];
+          const maxSeconds = Math.max(1, ...months.map((m: any) => Number(m.listenedSeconds || 0)));
+          const monthNames = ['Sty', 'Lut', 'Mar', 'Kwi', 'Maj', 'Cze', 'Lip', 'Sie', 'Wrz', 'Paź', 'Lis', 'Gru'];
+          return <View style={{ flexDirection: 'row', alignItems: 'flex-end', height: 118, justifyContent: 'space-between' }}>
+            {monthNames.map((name, index) => {
+              const month = months.find((item: any) => Number(item.month) === index + 1);
+              const seconds = Number(month?.listenedSeconds || 0);
+              const height = seconds > 0 ? Math.max(7, Math.round((seconds / maxSeconds) * 82)) : 3;
+              return <View key={name} style={{ flex: 1, alignItems: 'center', justifyContent: 'flex-end', height: '100%' }}>
+                <View style={{ width: 12, height, borderRadius: 6, backgroundColor: seconds ? accentColor : (isLightTheme ? '#E6E9ED' : '#383838') }} />
+                <Text style={{ color: isLightTheme ? '#68717D' : '#888', fontSize: 9, marginTop: 7 }}>{name}</Text>
+              </View>;
+            })}
+          </View>;
+        })()}
+      </View>
+      <View style={{ flexDirection: 'row', gap: 10, marginBottom: 12 }}>
+        <View style={{ flex: 1, backgroundColor: isLightTheme ? '#FFF' : '#202020', borderRadius: 16, padding: 15 }}>
+          <Text style={{ color: isLightTheme ? '#68717D' : '#AAA', fontSize: 11 }}>Najmocniejszy dzień</Text>
+          <Text style={{ color: accentColor, fontSize: 17, fontWeight: '900', marginTop: 7 }}>{statsData.mostActiveDay?.day ? new Date(statsData.mostActiveDay.day).toLocaleDateString('pl-PL', { day: 'numeric', month: 'short' }) : '—'}</Text>
+          <Text style={{ color: isLightTheme ? '#68717D' : '#888', fontSize: 10, marginTop: 3 }}>{Math.round((statsData.mostActiveDay?.listenedSeconds || 0) / 60)} min słuchania</Text>
+        </View>
+        <View style={{ flex: 1, backgroundColor: isLightTheme ? '#FFF' : '#202020', borderRadius: 16, padding: 15 }}>
+          <Text style={{ color: isLightTheme ? '#68717D' : '#AAA', fontSize: 11 }}>Ulubiona pora</Text>
+          <Text style={{ color: accentColor, fontSize: 17, fontWeight: '900', marginTop: 7 }}>{statsData.mostActiveHour ? `${String(statsData.mostActiveHour.hour).padStart(2, '0')}:00` : '—'}</Text>
+          <Text style={{ color: isLightTheme ? '#68717D' : '#888', fontSize: 10, marginTop: 3 }}>najwięcej słuchania</Text>
+        </View>
+      </View>
+      <View style={{ backgroundColor: isLightTheme ? '#FFF' : '#202020', borderRadius: 16, padding: 18, marginBottom: 12 }}>
+        <Text style={{ color: accentColor, fontSize: 12, fontWeight: '900', letterSpacing: 1.5 }}>TWOJE ROCZNE PODSUMOWANIA</Text>
+        <Text style={{ color: isLightTheme ? '#17202A' : '#FFF', fontSize: 18, fontWeight: '800', marginTop: 5, marginBottom: 10 }}>Vibefy Wrapped</Text>
+        {(statsData.years || []).length ? statsData.years.map((item: any) => (
+          <View key={String(item.year)} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 9, borderTopWidth: 1, borderTopColor: isLightTheme ? '#EDF0F3' : '#333' }}>
+            <Text style={{ color: isLightTheme ? '#17202A' : '#FFF', fontSize: 17, fontWeight: '900' }}>{item.year}</Text>
+            <View style={{ alignItems: 'flex-end' }}>
+              <Text style={{ color: accentColor, fontWeight: '800' }}>{Math.floor(item.listenedSeconds / 3600)} h {Math.floor((item.listenedSeconds % 3600) / 60)} min</Text>
+              <Text style={{ color: isLightTheme ? '#68717D' : '#AAA', fontSize: 11 }}>{item.qualifiedPlays} odtworzeń</Text>
+            </View>
+          </View>
+        )) : <Text style={{ color: isLightTheme ? '#68717D' : '#AAA' }}>Roczne podsumowanie pojawi się po zebraniu pierwszych odsłuchów.</Text>}
+      </View>
+      <View style={{ backgroundColor: isLightTheme ? '#FFF' : '#202020', borderRadius: 16, padding: 18, marginBottom: 12 }}>
+        <Text style={{ color: isLightTheme ? '#17202A' : '#FFF', fontSize: 18, fontWeight: '800', marginBottom: 14 }}>Najczęściej słuchani wykonawcy</Text>
+        {(statsData.topArtists || []).length ? statsData.topArtists.map((item: any, index: number) => (
+          <View key={`${item.artist}-${index}`} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 9 }}>
+            <Text style={{ color: accentColor, width: 28, fontSize: 17, fontWeight: '900' }}>{index + 1}.</Text>
+            <Text numberOfLines={1} style={{ color: isLightTheme ? '#17202A' : '#FFF', flex: 1, fontWeight: '700' }}>{item.artist}</Text>
+            <Text style={{ color: isLightTheme ? '#68717D' : '#AAA', fontSize: 12 }}>{item.plays} odsł.</Text>
+          </View>
+        )) : <Text style={{ color: isLightTheme ? '#68717D' : '#AAA' }}>Jeszcze brak danych. Posłuchaj kilku utworów!</Text>}
+      </View>
+      <View style={{ backgroundColor: isLightTheme ? '#FFF' : '#202020', borderRadius: 16, padding: 18, marginBottom: 12 }}>
+        <Text style={{ color: isLightTheme ? '#17202A' : '#FFF', fontSize: 18, fontWeight: '800', marginBottom: 14 }}>Twoje TOP utwory</Text>
+        {(statsData.topTracks || []).length ? statsData.topTracks.map((item: any, index: number) => (
+          <View key={`${item.trackId}-${index}`} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 9 }}>
+            <Text style={{ color: accentColor, width: 28, fontSize: 17, fontWeight: '900' }}>{index + 1}.</Text>
+            {item.thumb ? <Image source={{ uri: item.thumb }} style={{ width: 42, height: 42, borderRadius: 7, marginRight: 10 }} /> : null}
+            <View style={{ flex: 1 }}><Text numberOfLines={1} style={{ color: isLightTheme ? '#17202A' : '#FFF', fontWeight: '700' }}>{item.title}</Text><Text numberOfLines={1} style={{ color: isLightTheme ? '#68717D' : '#AAA', fontSize: 12, marginTop: 3 }}>{item.artist}</Text></View>
+            <Text style={{ color: isLightTheme ? '#68717D' : '#AAA', fontSize: 12 }}>{item.plays}×</Text>
+          </View>
+        )) : <Text style={{ color: isLightTheme ? '#68717D' : '#AAA' }}>Twoje najczęściej słuchane utwory pojawią się tutaj.</Text>}
+      </View>
+      <Pressable onPress={() => { setStatsLoading(true); apiRequest('/api/stats/overview').then(setStatsData).catch(error => setStatsError(error.message || 'Błąd')).finally(() => setStatsLoading(false)); }} style={{ backgroundColor: accentColor, padding: 15, borderRadius: 13, alignItems: 'center' }}>
+        <Text style={{ color: '#07130B', fontWeight: '900' }}>Odśwież statystyki</Text>
+      </Pressable>
+    </> : <Text style={{ color: isLightTheme ? '#68717D' : '#AAA' }}>Twoje statystyki pojawią się po rozpoczęciu słuchania.</Text>}
   </View>
 ) : activeTab === 'Szukaj' ? (
   <View style={[styles.searchScreen, isLightTheme && lightStyles.searchScreen]}>
@@ -1999,10 +2083,10 @@ const visibleItems: VibefyTrack[] = [];
         </View>
                </>
   )}
-</Animated.ScrollView>
+</ScrollView>
 
-      {!playerOpen && currentSongData && (
-        <Animated.View style={[styles.miniPlayer, isLightTheme && lightStyles.miniPlayer]}>
+      {currentSongData && (
+        <View style={[styles.miniPlayer, isLightTheme && lightStyles.miniPlayer]}>
           <Pressable
             style={[styles.miniPlayerSong, isLightTheme && lightStyles.miniPlayerSong]}
             onPress={() => setPlayerOpen(true)}
@@ -2055,7 +2139,7 @@ const visibleItems: VibefyTrack[] = [];
               ]}
             />
           </View>
-        </Animated.View>
+        </View>
       )}
 
       <View style={[styles.bottomNav, isLightTheme && lightStyles.bottomNav]}>
@@ -2063,16 +2147,12 @@ const visibleItems: VibefyTrack[] = [];
           { name: 'Start', icon: '⌂' },
           { name: 'Szukaj', icon: '⌕' },
           { name: 'Biblioteka', icon: '▤' },
+          { name: 'Statystyki', icon: '▥' },
         ].map((tab) => (
           <Pressable
             key={tab.name}
             style={[styles.navItem, isLightTheme && lightStyles.navItem]}
-            onPress={() => {
-              // Nawigacja pozostaje dostępna również w pełnym odtwarzaczu.
-              // Wybranie zakładki zamyka pełny widok i odsłania miniodtwarzacz.
-              setActiveTab(tab.name);
-              if (playerOpen) closeFullPlayer();
-            }}
+            onPress={() => setActiveTab(tab.name)}
           >
             <Text
               style={[
@@ -3250,4 +3330,3 @@ const lightStyles = StyleSheet.create({
   playerModeText: { color: '#586574' },
   serverStatus: { color: '#68717D' },
 });
-
