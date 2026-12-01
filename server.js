@@ -300,6 +300,21 @@ app.get('/api/stats/overview', requireAuth, async (req, res) => {
       COALESCE(SUM(listened_seconds), 0) AS listenedSeconds,
       COALESCE(SUM(qualified), 0) AS qualifiedPlays
       FROM listening_history WHERE user_id = ? GROUP BY YEAR(played_at) ORDER BY year DESC LIMIT 5`, [req.user.id]);
+    const currentYear = new Date().getFullYear();
+    const [monthlyRows] = await dbPool.execute(`SELECT MONTH(played_at) AS month,
+      COALESCE(SUM(listened_seconds), 0) AS listenedSeconds,
+      COALESCE(SUM(qualified), 0) AS qualifiedPlays
+      FROM listening_history WHERE user_id = ? AND YEAR(played_at) = ?
+      GROUP BY MONTH(played_at) ORDER BY month`, [req.user.id, currentYear]);
+    const [activeDayRows] = await dbPool.execute(`SELECT DATE(played_at) AS day,
+      SUM(listened_seconds) AS listenedSeconds,
+      SUM(qualified) AS qualifiedPlays
+      FROM listening_history WHERE user_id = ?
+      GROUP BY DATE(played_at) ORDER BY listenedSeconds DESC LIMIT 1`, [req.user.id]);
+    const [activeHourRows] = await dbPool.execute(`SELECT HOUR(played_at) AS hour,
+      SUM(listened_seconds) AS listenedSeconds
+      FROM listening_history WHERE user_id = ?
+      GROUP BY HOUR(played_at) ORDER BY listenedSeconds DESC LIMIT 1`, [req.user.id]);
     res.json({
       success: true,
       totals: {
@@ -309,7 +324,10 @@ app.get('/api/stats/overview', requireAuth, async (req, res) => {
       },
       topTracks: topTracks.map(row => ({ ...row, plays: Number(row.plays), listenedSeconds: Number(row.listenedSeconds) })),
       topArtists: topArtists.map(row => ({ ...row, plays: Number(row.plays), listenedSeconds: Number(row.listenedSeconds) })),
-      years: yearRows.map(row => ({ year: Number(row.year), listenedSeconds: Number(row.listenedSeconds), qualifiedPlays: Number(row.qualifiedPlays) }))
+      years: yearRows.map(row => ({ year: Number(row.year), listenedSeconds: Number(row.listenedSeconds), qualifiedPlays: Number(row.qualifiedPlays) })),
+      monthlyActivity: monthlyRows.map(row => ({ month: Number(row.month), listenedSeconds: Number(row.listenedSeconds), qualifiedPlays: Number(row.qualifiedPlays) })),
+      mostActiveDay: activeDayRows[0] ? { day: activeDayRows[0].day, listenedSeconds: Number(activeDayRows[0].listenedSeconds), qualifiedPlays: Number(activeDayRows[0].qualifiedPlays) } : null,
+      mostActiveHour: activeHourRows[0] ? { hour: Number(activeHourRows[0].hour), listenedSeconds: Number(activeHourRows[0].listenedSeconds) } : null
     });
   } catch (err) { sendServerError(res, 'get listening stats', err); }
 });
